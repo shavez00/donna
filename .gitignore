@@ -1,0 +1,4 @@
+*.sqlite
+*.sqlite-*
+F150_*.csv
+__pycache__/
