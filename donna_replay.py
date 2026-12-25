@@ -20,6 +20,21 @@ Use one raw SELECT per request. No markdown. You choose what to investigate.
 Final answer: NORMAL, WATCH or FLAG followed by evidence (id or sec,
 measurement and value). Be brief. Say UNKNOWN if evidence is inadequate.""" % ", ".join(COLUMNS)
 
+INVESTIGATIVE = PROMPT + """
+You are an investigative automotive analyst. You have two SQL calls.
+First measure the full interval. Return a single compact SELECT with MIN
+and MAX for each of the eight sensors, from rpm through long_trim_B2_pct.
+Use WHERE sec>=the numeric start. The table already stops at the end.
+No aliases, GROUP BY, raw rows or explanation in this first query.
+Then choose the most interesting variation yourself. Use a different SELECT
+to inspect the relevant samples, including sec, related measurements and
+the interval AVG for the chosen sensor in a scalar subquery. Use SQL for
+arithmetic. Never repeat a query. A result with more=true is partial.
+Verify changes against time-ordered values. Never assume separate extrema
+occurred together. Do not treat sec or id as sensor values.
+Start your final answer with NORMAL, WATCH, FLAG or UNKNOWN. Cite actual
+values and times. Distinguish an observation from a possible cause."""
+
 
 def chat(port, messages, limit):
     body = json.dumps(dict(model="local", messages=messages, temperature=0,
@@ -46,10 +61,12 @@ def windows(rows):
         start += 60
 
 
-def investigate(start, rows, ask):
-    messages = [dict(role="system", content=PROMPT), dict(role="user", content=(
+def investigate(start, rows, ask, experiment="A"):
+    prompt = {"A": PROMPT, "B": INVESTIGATIVE}[experiment]
+    messages = [dict(role="system", content=prompt), dict(role="user", content=(
         f"Review sec >= {start} through {rows[-1][1]}. First return only a SELECT for this interval."))]
-    record = dict(start=start, end=rows[-1][1], calls=[], valid_queries=0)
+    record = dict(start=start, end=rows[-1][1], calls=[], valid_queries=0,
+                  experiment=experiment, system_prompt=prompt)
     for turn in range(3):
         answer, finish, model = ask(messages, 160)
         call = dict(answer=answer, finish=finish, model=model)
@@ -83,10 +100,12 @@ def main():
     p.add_argument("--db", default="donna_f150.sqlite")
     p.add_argument("--session", default="", help="Unique prefix, default latest")
     p.add_argument("--port", type=int, default=8080)
+    p.add_argument("--experiment", type=str.upper, choices=("A", "B"), default="A",
+                   help="A: original prompt (default), B: investigate ranges then follow up")
     p.add_argument("--check", action="store_true", help="Check data and SQL only, no model")
     args = p.parse_args()
     session, rows = drive(args.db, args.session)
-    print(session, len(rows), "samples", rows[-1][1], "seconds")
+    print("Experiment", args.experiment, session, len(rows), "samples", rows[-1][1], "seconds")
     if args.check:
         count = 0
         for start, visible in windows(rows):
@@ -98,12 +117,12 @@ def main():
         return
     folder = Path.home()/".local"/"state"/"donna"
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / (datetime.datetime.now().strftime("%Y%m%d-%H%M%S")+".jsonl")
+    path = folder / (datetime.datetime.now().strftime("%Y%m%d-%H%M%S")+f"-{args.experiment}.jsonl")
     print("Private replay log", path, flush=True)
     with path.open("x") as log:
         for start, visible in windows(rows):
             print(f"Reviewing from {start}s...", flush=True)
-            result = investigate(start, visible, lambda m, n: chat(args.port, m, n))
+            result = investigate(start, visible, lambda m, n: chat(args.port, m, n), args.experiment)
             result["session"] = session
             print(json.dumps(result), file=log, flush=True)
             print(result["valid_queries"], "queries |", result.get("assessment", "INCOMPLETE"), flush=True)
