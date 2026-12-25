@@ -11,6 +11,7 @@ from contextlib import closing
 from pathlib import Path
 
 from donna_sql import COLUMNS, drive, query_database
+from donna_context import summarize
 
 PROMPT = """You are Donna reviewing a 2014 Ford F-150 5.0L V8 drive.
 Investigate the current interval for anything unusual. Decide independently.
@@ -35,6 +36,28 @@ Verify changes against time-ordered values. Never assume separate extrema
 occurred together. Do not treat sec or id as sensor values.
 Start your final answer with NORMAL, WATCH, FLAG or UNKNOWN. Cite actual
 values and times. Distinguish an observation from a possible cause."""
+
+
+ENRICHED = PROMPT + """
+Python calculated the statistics. Interpret the relationships across sensors
+and time. Check for brief changes even if the endpoints are similar.
+Use the same sampled row to establish coincidence. Never assume a cause.
+You can answer immediately or use up to two SELECTs for verification.
+Use short queries with few columns. Start the final answer with the status
+and cite the actual readings and sample time. Do not repeat the table."""
+
+
+def compact_result(result):
+    # Bound extra context per SQL turn without altering the saved results.
+    if "rows" not in result:
+        return result
+    brief = dict(result, rows=list(result["rows"]))
+    while len(json.dumps(brief, separators=(",", ":"))) > 560:
+        if not brief["rows"]:
+            return {"error": "Too many columns. Request fewer columns."}
+        brief["rows"].pop()
+        brief["more"] = True
+    return brief
 
 
 def chat(port, messages, limit):
@@ -109,20 +132,24 @@ def windows(rows):
 
 def investigate(start, rows, ask, experiment="A", capacity=None):
     started = time.monotonic()
-    prompt = {"A": PROMPT, "B": INVESTIGATIVE}[experiment]
+    prompt = {"A": PROMPT, "B": INVESTIGATIVE, "C": ENRICHED}[experiment]
     messages = [dict(role="system", content=prompt), dict(role="user", content=(
         f"Review sec >= {start} through {rows[-1][1]}. First return only a SELECT for this interval."))]
     record = dict(start=start, end=rows[-1][1], calls=[], valid_queries=0,
                   experiment=experiment, system_prompt=prompt)
+    enriched = experiment == "C"
+    if enriched:
+        record["summary"] = summarize(start, rows)
+        messages[1]["content"] = f"Review {start} through {rows[-1][1]} seconds.\n" + record["summary"]
     for turn in range(3):
         request_start = time.monotonic()
-        answer, finish, model, *extra = ask(messages, 160)
+        answer, finish, model, *extra = ask(messages, 384 if enriched else 160)
         usage, timings = extra or ({}, {})
         call = dict(answer=answer, finish=finish, model=model, usage=usage, timings=timings,
                     elapsed_s=round(time.monotonic()-request_start, 3))
         record["calls"].append(call)
         sql = answer.removeprefix("```sql").removeprefix("```").removesuffix("```").strip()
-        if turn and not sql.upper().startswith("SELECT") and record["valid_queries"]:
+        if not sql.upper().startswith("SELECT") and (enriched or (turn and record["valid_queries"])):
             if finish == "stop" and answer.split() and answer.split()[0].strip("*:.,-").upper() in (
                     "NORMAL", "WATCH", "FLAG", "UNKNOWN"):
                 record["assessment"] = answer
@@ -137,6 +164,8 @@ def investigate(start, rows, ask, experiment="A", capacity=None):
         except (sqlite3.Error, ValueError, OverflowError) as e:
             result = {"error": str(e)[:120]}
         call["result"] = result
+        if enriched:
+            result = call["shown_result"] = compact_result(result)
         instruction = ("Give your final assessment now." if turn else
                        "Return another SELECT or your final assessment." if record["valid_queries"]
                        else "Retry with one raw SELECT.")
@@ -152,8 +181,8 @@ def main():
     p.add_argument("--session", default="", help="Unique prefix, default latest")
     p.add_argument("--port", type=int, default=8080)
     p.add_argument("--ctx", type=int, help="Override detected per-request context capacity")
-    p.add_argument("--experiment", type=str.upper, choices=("A", "B"), default="A",
-                   help="A: original prompt (default), B: investigate ranges then follow up")
+    p.add_argument("--experiment", type=str.upper, choices=("A", "B", "C"), default="A",
+                   help="A: original (default), B: investigate ranges, C: automatic statistics")
     p.add_argument("--check", action="store_true", help="Check data and SQL only, no model")
     args = p.parse_args()
     if args.ctx is not None and args.ctx < 1:
@@ -163,6 +192,9 @@ def main():
     if args.check:
         count = 0
         for start, visible in windows(rows):
+            if args.experiment == "C":
+                summary = summarize(start, visible)
+                print(start, "seconds |", len(summary), "summary characters")
             result = query_database(visible, f"SELECT count(*) FROM samples WHERE sec >= {start}")
             count += result["rows"][0][0]
         if count != len(rows):
