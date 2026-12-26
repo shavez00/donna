@@ -60,18 +60,29 @@ def compact_result(result):
     return brief
 
 
-def chat(port, messages, limit):
-    body = json.dumps(dict(model="local", messages=messages, temperature=0,
-                           max_tokens=limit, seed=42))
-    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=180)) as conn:
+def chat(port, messages, limit, timeout=600, thinking="auto"):
+    payload = dict(model="local", messages=messages, temperature=0,
+                   max_tokens=limit, seed=42)
+    if thinking == "off":
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+    body = json.dumps(payload)
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)) as conn:
         conn.request("POST", "/v1/chat/completions", body, {"Content-Type": "application/json"})
         resp = conn.getresponse()
         if resp.status != 200:
             raise RuntimeError(f"llama-server HTTP {resp.status}: {resp.read(250)!r}")
         data = json.load(resp)
         choice = data["choices"][0]
-        return (choice["message"]["content"].strip(), choice.get("finish_reason"),
-                data.get("model"), data.get("usage") or {}, data.get("timings") or {})
+        message = choice["message"]
+        usage = dict(data.get("usage") or {})
+        details = usage.get("completion_tokens_details") or {}
+        if "reasoning_tokens" in details:
+            usage["reasoning_tokens"] = details["reasoning_tokens"]
+        # Track presence without saving or printing separate reasoning text.
+        usage["has_reasoning_field_content"] = bool(message.get("reasoning_content")
+                                                    or message.get("reasoning"))
+        return ((message.get("content") or "").strip(), choice.get("finish_reason"),
+                data.get("model"), usage, data.get("timings") or {})
 
 
 def context_size(port):
@@ -96,12 +107,15 @@ def metrics(calls, capacity, elapsed):
 
     inputs = [c["usage"].get("prompt_tokens") for c in calls]
     outputs = [c["usage"].get("completion_tokens") for c in calls]
+    reasoning = [c["usage"].get("reasoning_tokens") for c in calls]
     totals = [c["usage"].get("total_tokens") or combine([a, b])
               for c, a, b in zip(calls, inputs, outputs)]
     peak = combine(totals, max)
     ms = combine([c["timings"].get("predicted_ms") for c in calls])
     tokens = combine(outputs)
     return dict(requests=len(calls), prompt_tokens=combine(inputs), completion_tokens=tokens,
+                reasoning_tokens=combine(reasoning),
+                reasoning_fields=sum(bool(c["usage"].get("has_reasoning_field_content")) for c in calls),
                 total_tokens=combine(totals), peak_tokens=peak, context_capacity=capacity,
                 peak_pct=round(100*peak/capacity, 2) if capacity and peak is not None else None,
                 generation_tps=round(tokens*1000/ms, 2) if ms and tokens is not None else None,
@@ -115,6 +129,7 @@ def display(stats):
     print(("Tokens in {prompt_tokens} | out {completion_tokens} | total {total_tokens}"
            " | peak {peak_tokens}/{context_capacity}" + percent +
            " | generation {generation_tps} tok/s | elapsed {elapsed_s}s"
+           " | reasoning tokens {reasoning_tokens} | reasoning fields {reasoning_fields}/{requests}"
            " | length stops {length_stops}").format(**values), flush=True)
 
 
@@ -130,7 +145,7 @@ def windows(rows):
         start += 60
 
 
-def investigate(start, rows, ask, experiment="A", capacity=None):
+def investigate(start, rows, ask, experiment="A", capacity=None, max_tokens=None):
     started = time.monotonic()
     prompt = {"A": PROMPT, "B": INVESTIGATIVE, "C": ENRICHED}[experiment]
     messages = [dict(role="system", content=prompt), dict(role="user", content=(
@@ -138,12 +153,14 @@ def investigate(start, rows, ask, experiment="A", capacity=None):
     record = dict(start=start, end=rows[-1][1], calls=[], valid_queries=0,
                   experiment=experiment, system_prompt=prompt)
     enriched = experiment == "C"
+    limit = max_tokens if max_tokens is not None else (768 if enriched else 160)
+    record["max_tokens"] = limit
     if enriched:
         record["summary"] = summarize(start, rows)
         messages[1]["content"] = f"Review {start} through {rows[-1][1]} seconds.\n" + record["summary"]
     for turn in range(3):
         request_start = time.monotonic()
-        answer, finish, model, *extra = ask(messages, 384 if enriched else 160)
+        answer, finish, model, *extra = ask(messages, limit)
         usage, timings = extra or ({}, {})
         call = dict(answer=answer, finish=finish, model=model, usage=usage, timings=timings,
                     elapsed_s=round(time.monotonic()-request_start, 3))
@@ -180,11 +197,19 @@ def main():
     p.add_argument("--db", default="donna_f150.sqlite")
     p.add_argument("--session", default="", help="Unique prefix, default latest")
     p.add_argument("--port", type=int, default=8080)
+    p.add_argument("--max-tokens", type=int, help="Output cap per reply (C 768, A/B 160)")
+    p.add_argument("--timeout", type=int, default=600, help="Model socket timeout in seconds (600)")
+    p.add_argument("--thinking", choices=("auto", "off"),
+                   help="Request thinking off or leave server defaults (C off, A/B auto)")
     p.add_argument("--ctx", type=int, help="Override detected per-request context capacity")
     p.add_argument("--experiment", type=str.upper, choices=("A", "B", "C"), default="A",
                    help="A: original (default), B: investigate ranges, C: automatic statistics")
     p.add_argument("--check", action="store_true", help="Check data and SQL only, no model")
     args = p.parse_args()
+    if args.timeout < 1 or (args.max_tokens is not None and args.max_tokens < 1):
+        p.error("--timeout and --max-tokens must be positive")
+    thinking = args.thinking or ("off" if args.experiment == "C" else "auto")
+    limit = args.max_tokens or (768 if args.experiment == "C" else 160)
     if args.ctx is not None and args.ctx < 1:
         p.error("--ctx must be positive")
     session, rows = drive(args.db, args.session)
@@ -207,13 +232,16 @@ def main():
     print("Private replay log", path, flush=True)
     capacity = args.ctx or context_size(args.port)
     print("Context per request", capacity or "unknown (set --ctx if known)")
+    print(f"Output cap {limit} | timeout {args.timeout}s | thinking request {thinking}")
     calls = []
     started = time.monotonic()
     with path.open("x") as log:
         for start, visible in windows(rows):
             print(f"Reviewing from {start}s...", flush=True)
-            result = investigate(start, visible, lambda m, n: chat(args.port, m, n),
-                                 args.experiment, capacity)
+            result = investigate(start, visible,
+                                 lambda m, n: chat(args.port, m, n, args.timeout, thinking),
+                                 args.experiment, capacity, limit)
+            result.update(timeout_s=args.timeout, thinking_requested=thinking)
             calls.extend({k: c[k] for k in ("usage", "timings", "finish")} for c in result["calls"])
             result["cumulative"] = metrics(calls, capacity, time.monotonic()-started)
             result["session"] = session

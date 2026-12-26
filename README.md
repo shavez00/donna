@@ -13,7 +13,26 @@ without inference. Character counts are not token counts.
     python3 donna_replay.py --session f4304 --experiment C
 
 Keep the same model and 4096-token context as A/B. C permits a direct
-assessment or up to two SELECTs. Each reply has a 384-token ceiling.
+assessment or up to two SELECTs. C now defaults to 768 output tokens and
+requests thinking off via chat_template_kwargs when supported. To reproduce
+the older C request, use --max-tokens 384 --thinking auto with the original
+server configuration. Replay model requests default to a 600-second socket
+timeout, adjustable via --timeout. The live collector is unchanged.
+
+For Pocket Mechanic on Alita, stop the old server first. If llama-server
+does not recognize --reasoning off, omit that flag. The replay still sends
+the template request, which some models may ignore.
+
+    ~/ai/llama.cpp/build/bin/llama-server -m ~/ai/models/pocket-mechanic-q4_k_m.gguf -t 4 -c 4096 --host 127.0.0.1 --port 8080 --reasoning off
+
+From a second terminal in the repository:
+
+    python3 donna_replay.py --session f4304 --experiment C
+
+Reasoning tokens are reported when supplied by the server. Missing counts
+show n/a, and totals do not add reasoning twice. Reasoning fields counts
+responses with a nonempty separate reasoning field. It cannot detect inline
+reasoning. The log does not copy separate reasoning text.
 The private C log includes summary, full tool result and shown_result
 (limited to 560 JSON characters), plus usage and timing when available.
 The original A and B modes keep their 160-token ceiling.
