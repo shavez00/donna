@@ -11,7 +11,7 @@ from contextlib import closing
 from pathlib import Path
 
 from donna_sql import COLUMNS, drive, query_database
-from donna_context import summarize
+from donna_context import summarize, narrate
 
 PROMPT = """You are Donna reviewing a 2014 Ford F-150 5.0L V8 drive.
 Investigate the current interval for anything unusual. Decide independently.
@@ -147,16 +147,16 @@ def windows(rows):
 
 def investigate(start, rows, ask, experiment="A", capacity=None, max_tokens=None):
     started = time.monotonic()
-    prompt = {"A": PROMPT, "B": INVESTIGATIVE, "C": ENRICHED}[experiment]
+    prompt = {"A": PROMPT, "B": INVESTIGATIVE, "C": ENRICHED, "E": ENRICHED}[experiment]
     messages = [dict(role="system", content=prompt), dict(role="user", content=(
         f"Review sec >= {start} through {rows[-1][1]}. First return only a SELECT for this interval."))]
     record = dict(start=start, end=rows[-1][1], calls=[], valid_queries=0,
                   experiment=experiment, system_prompt=prompt)
-    enriched = experiment == "C"
+    enriched = experiment in ("C", "E")
     limit = max_tokens if max_tokens is not None else (768 if enriched else 160)
     record["max_tokens"] = limit
     if enriched:
-        record["summary"] = summarize(start, rows)
+        record["summary"] = (narrate if experiment == "E" else summarize)(start, rows)
         messages[1]["content"] = f"Review {start} through {rows[-1][1]} seconds.\n" + record["summary"]
     for turn in range(3):
         request_start = time.monotonic()
@@ -197,28 +197,33 @@ def main():
     p.add_argument("--db", default="donna_f150.sqlite")
     p.add_argument("--session", default="", help="Unique prefix, default latest")
     p.add_argument("--port", type=int, default=8080)
-    p.add_argument("--max-tokens", type=int, help="Output cap per reply (C 768, A/B 160)")
+    p.add_argument("--max-tokens", type=int, help="Output cap per reply (C/E 768, A/B 160)")
     p.add_argument("--timeout", type=int, default=600, help="Model socket timeout in seconds (600)")
     p.add_argument("--thinking", choices=("auto", "off"),
-                   help="Request thinking off or leave server defaults (C off, A/B auto)")
+                   help="Request thinking off or leave server defaults (C/E off, A/B auto)")
     p.add_argument("--ctx", type=int, help="Override detected per-request context capacity")
-    p.add_argument("--experiment", type=str.upper, choices=("A", "B", "C"), default="A",
-                   help="A: original (default), B: investigate ranges, C: automatic statistics")
+    p.add_argument("--experiment", type=str.upper, choices=("A", "B", "C", "E"), default="A",
+                   help="A: original, B: investigate ranges, C: statistics, E: narrative")
     p.add_argument("--check", action="store_true", help="Check data and SQL only, no model")
     args = p.parse_args()
     if args.timeout < 1 or (args.max_tokens is not None and args.max_tokens < 1):
         p.error("--timeout and --max-tokens must be positive")
-    thinking = args.thinking or ("off" if args.experiment == "C" else "auto")
-    limit = args.max_tokens or (768 if args.experiment == "C" else 160)
     if args.ctx is not None and args.ctx < 1:
         p.error("--ctx must be positive")
     session, rows = drive(args.db, args.session)
+    replay(args, session, rows)
+
+
+def replay(args, session, rows, label=""):
+    enriched = args.experiment in ("C", "E")
+    thinking = args.thinking or ("off" if enriched else "auto")
+    limit = args.max_tokens or (768 if enriched else 160)
     print("Experiment", args.experiment, session, len(rows), "samples", rows[-1][1], "seconds")
     if args.check:
         count = 0
         for start, visible in windows(rows):
-            if args.experiment == "C":
-                summary = summarize(start, visible)
+            if enriched:
+                summary = (narrate if args.experiment == "E" else summarize)(start, visible)
                 print(start, "seconds |", len(summary), "summary characters")
             result = query_database(visible, f"SELECT count(*) FROM samples WHERE sec >= {start}")
             count += result["rows"][0][0]
@@ -228,7 +233,8 @@ def main():
         return
     folder = Path.home()/".local"/"state"/"donna"
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / (datetime.datetime.now().strftime("%Y%m%d-%H%M%S")+f"-{args.experiment}.jsonl")
+    suffix = f"-{label}" if label else ""
+    path = folder / (datetime.datetime.now().strftime("%Y%m%d-%H%M%S")+f"-{args.experiment}{suffix}.jsonl")
     print("Private replay log", path, flush=True)
     capacity = args.ctx or context_size(args.port)
     print("Context per request", capacity or "unknown (set --ctx if known)")
@@ -242,6 +248,8 @@ def main():
                                  lambda m, n: chat(args.port, m, n, args.timeout, thinking),
                                  args.experiment, capacity, limit)
             result.update(timeout_s=args.timeout, thinking_requested=thinking)
+            if label:
+                result["run_model"] = label
             calls.extend({k: c[k] for k in ("usage", "timings", "finish")} for c in result["calls"])
             result["cumulative"] = metrics(calls, capacity, time.monotonic()-started)
             result["session"] = session
@@ -250,6 +258,7 @@ def main():
             display(result["metrics"])
     print("Replay total")
     display(result["cumulative"])
+    return path
 
 
 if __name__ == "__main__":

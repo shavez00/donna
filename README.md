@@ -3,6 +3,33 @@
 Local F-150 telemetry triage. The live recorder (donna_triage.py) is unchanged.
 SQL investigation is opt-in through the offline replay command.
 
+## Experiment E on Alita
+
+Stop the previous llama-server on port 8080. Run from the repository root.
+Both GGUF files must already be under ~/ai/models. The runner uses the
+llama-server binary in ~/ai/llama.cpp/build/bin and requires --reasoning off.
+
+    python3 -m unittest discover
+    python3 donna_replay.py --session f4304 --experiment E --check
+    python3 run_experiment_e.py --session f4304
+
+The runner loads the selected session once, starts Pocket Mechanic, waits for
+health, replays the drive, stops its own server and repeats with Qwen. It
+does not stop pre-existing servers. Both runs use 4 threads, 4096 context,
+768 output tokens, 600-second timeout, temperature 0 and seed 42. It checks
+initial prompt and narrative equality across saved logs. Follow-up queries can
+differ. Use --model pocket or --model qwen to repeat a single run.
+Logs are private under ~/.local/state/donna/ with -E-pocket.jsonl and
+-E-qwen.jsonl suffixes. For a server already running, use donna_replay.py
+with --experiment E and no --check for a single replay.
+
+E retains C's system prompt and optional SQL. It describes sensor statistics
+in sentences, uses percentage points for load and trims, and groups extremes
+by sample. For shared extremes it describes the furthest available readings
+within ten seconds before and after, inside the same interval. Constant
+channels do not trigger these comparisons. No diagnostic labels are injected.
+Compared with C the selection of accompanying measurements also changes.
+
 ## Blind replay
 
 Experiment C uses the same SQL tool and automatically summarizes each
