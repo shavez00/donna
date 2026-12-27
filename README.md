@@ -3,6 +3,39 @@
 Local F-150 telemetry triage. The live recorder (donna_triage.py) is unchanged.
 SQL investigation is opt-in through replay or on-demand chat.
 
+## Experiment G — Pocket Mechanic post-drive playbook
+
+From Alita's repository directory, with port 8080 free:
+
+    python3 -m unittest discover -b
+    python3 run_experiment_g.py --session f4304 --expect-samples 1790 --check
+    python3 run_experiment_g.py --session f4304 --expect-samples 1790
+
+The runner starts Pocket Mechanic and stops only its own server. It reads
+one frozen snapshot, using the same model settings and ten questions as F.
+No vehicle connection is required. Omit both session and expected count
+to use the newest recording after a future drive. This is run manually.
+Add --interactive to keep asking questions after the scripted interview.
+Interactive replies stay in terminal memory and out of the scored logs.
+
+The first question is independent. Later turns receive only their current
+playbook guidance, plus preceding answers by topic in a rolling 1700-character
+budget. Long replies may be abbreviated. History does not cross runs.
+Omit --history-file for blind comparisons. The model can make up to two
+read-only queries per question. Rejected queries and reasons are logged.
+If neither produces usable evidence, the program returns UNKNOWN.
+The checks are heuristics, not a SQL correctness proof. In particular
+nonempty but irrelevant results and unsupported model claims remain possible.
+
+Private results live under ~/.local/state/donna/<timestamp>-G/:
+
+- pocket.jsonl contains questions, prior context, SQL, rejections and answers.
+- comparison.json includes independent Python references and numeric hints.
+  Executed SQL includes rejected results. Numeric matches may also include
+  rejected rows. Check accepted evidence manually before crediting answers.
+  Count only the first question as unprompted triage, and evaluate the
+  prompted sequence separately. Guidance and memory both changed from F.
+
 ## Experiment F — on-demand diagnostic interview
 
 Use Python 3.11+ from the repository root. No new packages. Stop any previous
