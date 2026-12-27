@@ -1,4 +1,4 @@
-"""Local tool for Donna. Only decoded numeric samples reach the SQL engine."""
+"""Bounded read-only SQL for disposable snapshots of Donna telemetry."""
 import json
 import sqlite3
 import time
@@ -35,7 +35,7 @@ def drive(path, prefix=""):
 
 def authorize(op, arg, name, schema, source):
     if (op == sqlite3.SQLITE_SELECT or
-            (op == sqlite3.SQLITE_READ and schema == "main" and arg == "samples") or
+            (op == sqlite3.SQLITE_READ and schema in ("main", None) and arg in ("samples", "history")) or
             (op == sqlite3.SQLITE_FUNCTION and name.lower() in FUNCTIONS)):
         return sqlite3.SQLITE_OK
     return sqlite3.SQLITE_DENY
@@ -43,30 +43,35 @@ def authorize(op, arg, name, schema, source):
 
 def query_database(rows, sql):
     """Use a new isolated snapshot per call. Python 3.11+."""
-    if len(sql) > 600 or not sql.strip() or sql.split()[0].upper() != "SELECT":
-        raise ValueError("Expected one SELECT, up to 600 characters")
     with closing(sqlite3.connect(":memory:")) as db:
         db.execute("PRAGMA temp_store=MEMORY")
         db.execute("CREATE TABLE samples(" + ",".join(COLUMNS) + ")")
         db.executemany("INSERT INTO samples VALUES(" + ",".join("?"*len(COLUMNS)) + ")", rows)
-        db.commit()
-        db.execute("PRAGMA query_only=ON")
-        for category, limit in [
-            (sqlite3.SQLITE_LIMIT_LENGTH, 4096), (sqlite3.SQLITE_LIMIT_COLUMN, 24),
-            (sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 24), (sqlite3.SQLITE_LIMIT_COMPOUND_SELECT, 1),
-            (sqlite3.SQLITE_LIMIT_ATTACHED, 0), (sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 0)
-        ]:
-            db.setlimit(category, limit)
-        db.set_authorizer(authorize)
-        deadline = time.monotonic() + 0.3
-        budget = iter(range(2000))
-        db.set_progress_handler(lambda: time.monotonic() > deadline or next(budget, None) is None, 1000)
-        cur = db.execute(sql)
-        result = {"columns": [c[0][:40] for c in cur.description], "rows": [], "more": False}
-        for row in cur.fetchmany(13):
-            if len(result["rows"]) >= 12 or len(json.dumps(result))+len(json.dumps(row)) > 1250:
-                result["more"] = True
-                break
-            result["rows"].append(row)
-        return result
+        return restricted_select(db, sql)
+
+
+def restricted_select(db, sql):
+    """Only called on disposable, internally populated memory databases."""
+    if len(sql) > 600 or not sql.strip() or sql.split()[0].upper() != "SELECT":
+        raise ValueError("Expected one SELECT, up to 600 characters")
+    db.commit()
+    db.execute("PRAGMA query_only=ON")
+    for category, limit in [
+        (sqlite3.SQLITE_LIMIT_LENGTH, 4096), (sqlite3.SQLITE_LIMIT_COLUMN, 24),
+        (sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 24), (sqlite3.SQLITE_LIMIT_COMPOUND_SELECT, 1),
+        (sqlite3.SQLITE_LIMIT_ATTACHED, 0), (sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 0)
+    ]:
+        db.setlimit(category, limit)
+    db.set_authorizer(authorize)
+    deadline = time.monotonic() + 0.3
+    budget = iter(range(2000))
+    db.set_progress_handler(lambda: time.monotonic() > deadline or next(budget, None) is None, 1000)
+    cur = db.execute(sql)
+    result = {"columns": [c[0][:40] for c in cur.description], "rows": [], "more": False}
+    for row in cur.fetchmany(13):
+        if len(result["rows"]) >= 12 or len(json.dumps(result))+len(json.dumps(row)) > 1250:
+            result["more"] = True
+            break
+        result["rows"].append(row)
+    return result
 

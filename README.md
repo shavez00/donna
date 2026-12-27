@@ -1,7 +1,47 @@
 # Donna
 
 Local F-150 telemetry triage. The live recorder (donna_triage.py) is unchanged.
-SQL investigation is opt-in through the offline replay command.
+SQL investigation is opt-in through replay or on-demand chat.
+
+## Experiment F — on-demand diagnostic interview
+
+Use Python 3.11+ from the repository root. No new packages. Stop any previous
+llama-server on 8080 first. The two-model runner uses the same Alita model
+paths as E and starts/stops its own servers one at a time.
+
+    python3 -m unittest discover -b
+    python3 run_experiment_f.py --session f4304 --check
+    python3 run_experiment_f.py --session f4304
+
+Ten questions cover open triage, codes, drive and history RPM peaks, trims,
+coolant, voltage and follow-up checks. Open triage is blind to the later
+questions. Only the immediate follow-up carries the preceding question and
+answer, so its context can differ between models. No prior AI reviews are
+available through SQL. Both models get the same snapshot, question words,
+system prompt, two-query limit, 200 first-turn and 256 subsequent token
+limits, thinking off, 4096 context, 4 threads, seed 42 and temperature 0.
+
+Results stay under ~/.local/state/donna/<timestamp>-F/ in pocket.jsonl,
+qwen.jsonl and comparison.json. The last file includes independently
+calculated reference values and rows within five seconds of the earliest
+minimum voltage. Numeric matches are screening hints only. Check field,
+unit, time and conclusions manually. A completed answer means the model
+returned text after executing SQL, not that the SQL or answer was correct.
+Use --model pocket or --model qwen for a single run.
+
+Interactive mode requires a running local llama-server. Start one manually,
+then use:
+
+    python3 donna_chat.py --session f4304
+
+Omit --session to use the latest recording. Both commands accept --db,
+--port and optional --history-file pointing to a private local text file
+of owner notes (600 characters max). Omit notes for the blind comparison.
+Chat keeps the last successful exchange in memory. Use /reset or /quit.
+Restart chat to refresh the snapshot. SQL table samples holds the selected
+session and history holds all sessions. sec restarts per session. Codes
+are cached between polls, so repeated results do not imply repeated faults.
+Use --history-file only with trusted notes. Keep all logs out of Git.
 
 ## Experiment E on Alita
 
