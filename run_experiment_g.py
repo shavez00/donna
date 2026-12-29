@@ -12,13 +12,14 @@ from run_experiment_e import MODELS, server
 from run_experiment_f import QUESTIONS, compare, reference
 
 
-def run(db, ask, folder, notes, interactive=False):
+def run(db, ask, folder, notes, interactive=False, *, experiment="G",
+        questions=QUESTIONS, turn=interview_turn, review=None):
     records = []
     path = folder / "pocket.jsonl"
     with path.open("x") as log:
-        for key, question in QUESTIONS:
+        for key, question in questions:
             print(key, question, flush=True)
-            record = interview_turn(db, key, question, records, ask, notes)
+            record = turn(db, key, question, records, ask, notes)
             record["run_model"] = "pocket"
             records.append(record)
             print(json.dumps(record), file=log, flush=True)
@@ -26,14 +27,16 @@ def run(db, ask, folder, notes, interactive=False):
             display(record["metrics"])
     # No reference data is ever sent to the model.
     truth = reference(db)
-    report = compare({"pocket": path}, truth)["pocket"]
+    report = compare({"pocket": path}, truth, questions)["pocket"]
     report["rounds_finished"] = report.pop("completed")
     report["sql_executed"] = report.pop("valid_queries")
     report["statuses"] = {r["key"]: r["status"] for r in records}
     report["answers"] = sum(r["status"] == "answered" for r in records)
     report["rejections"] = sum("rejected" in c for r in records for c in r["calls"])
+    if review:
+        report.update(review(records, truth))
     with (folder/"comparison.json").open("x") as out:
-        json.dump(dict(experiment="G", session=db.session, prompt=PROMPT, notes_used=bool(notes),
+        json.dump(dict(experiment=experiment, session=db.session, prompt=PROMPT, notes_used=bool(notes),
                        reference=truth, results={"pocket":report}), out, indent=2)
     print("Numeric checks only. Review conclusions and SQL manually.", folder)
     print(json.dumps(report, indent=2), flush=True)
@@ -55,12 +58,14 @@ def run(db, ask, folder, notes, interactive=False):
                 display(record["metrics"])
 
 
-def main():
+def main(experiment="G", **settings):
     parser = options()
     parser.add_argument("--check", action="store_true", help="Offline preflight, no inference")
     parser.add_argument("--interactive", action="store_true", help="Keep Pocket running for follow-ups")
     parser.add_argument("--expect-samples", type=int)
     args = parser.parse_args()
+    if experiment == "H" and (args.history_file or args.interactive):
+        parser.error("H uses a fixed blind interview without owner notes or interactive follow-ups")
     db = Snapshot(args.db, args.session)
     notes = notes_for(args)
     print("Session", db.session, len(db.selected), "samples;", db.sessions, "recordings")
@@ -84,11 +89,11 @@ def main():
     if args.check:
         print("Pocket files and read-only snapshot checked. No inference.")
         return
-    folder = Path.home()/".local/state/donna"/datetime.datetime.now().strftime("%Y%m%d-%H%M%S-G")
+    folder = Path.home()/".local/state/donna"/datetime.datetime.now().strftime("%Y%m%d-%H%M%S-" + experiment)
     folder.mkdir(parents=True)
     print("Private logs", folder, flush=True)
     with server(binary, model, args.port):
-        run(db, local(args.port), folder, notes, args.interactive)
+        run(db, local(args.port), folder, notes, args.interactive, experiment=experiment, **settings)
 
 
 if __name__ == "__main__":

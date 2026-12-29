@@ -63,12 +63,12 @@ def interview(db, ask, path, name, notes):
             previous = result
 
 
-def compare(paths, truth):
+def compare(paths, truth, questions=QUESTIONS):
     report = {}
     for name, path in paths.items():
         with path.open() as log:
             records = [json.loads(line) for line in log]
-        if [(r["key"], r["question"]) for r in records] != QUESTIONS:
+        if [(r["key"], r["question"]) for r in records] != questions:
             raise RuntimeError("Question list mismatch")
         calls = [c for r in records for c in r["calls"]]
         score = dict(completed=sum(r["answer"] != "INCOMPLETE" for r in records),

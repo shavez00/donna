@@ -3,6 +3,30 @@
 Local F-150 telemetry triage. The live recorder (donna_triage.py) is unchanged.
 SQL investigation is opt-in through replay or on-demand chat.
 
+## Experiment H — independent investigation with Pocket Mechanic
+
+Run from Alita's checkout with port 8080 free.
+
+    python3 -m unittest discover -b
+    python3 run_experiment_h.py --session f4304 --expect-samples 1790 --check
+    python3 run_experiment_h.py --session f4304 --expect-samples 1790
+
+H starts and stops its own local Pocket server. The first four rounds use
+only the selected drive. H keeps G's opening question, then asks Donna to
+choose an observation, inspect nearby readings and check the drive for
+recurrence. The model chooses the sensor and criterion. Owner notes and
+interactive mode are disabled. The remaining nine G questions retain the
+opening answer in memory and omit the three probes for comparison with G.
+
+Review pocket.jsonl and comparison.json in ~/.local/state/donna/<timestamp>-H/.
+Read results.pocket.blind_review first. Score spontaneous concern in triage
+separately from the choice after a generic prompt. Check the SQL and readings
+for evidence on both sides of the event and across the drive. A range alone
+does not establish detection. An answered round can still be wrong.
+The later directed answers cannot earn independent discovery credit.
+The post-run reference_timeline shows seconds relative to the first voltage
+minimum alongside sample IDs and drive timestamps. It never enters a prompt.
+
 ## Experiment G — Pocket Mechanic post-drive playbook
 
 From Alita's repository directory, with port 8080 free:
